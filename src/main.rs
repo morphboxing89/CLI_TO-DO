@@ -1,6 +1,10 @@
 use std::{io, str::FromStr};
 use std::io::Write;
+use std::process::Command;
 
+
+use std::env;
+use rusqlite::{params, Connection, Result};
 struct Task {
     id: u32,
     description: String,
@@ -8,14 +12,6 @@ struct Task {
 }
 
 impl Task {
-    fn new(id: u32, description: String) -> Self {
-        Self {
-            id,
-            description,
-            completed: false,
-        }
-    }
-
     fn display(&self) {
         let status = if self.completed {"Yes"} else {"No"};
         println!("{:<5} {:<10} {:<50}", self.id, status, self.description);
@@ -23,66 +19,117 @@ impl Task {
 }
 
 struct  TodoApp {
-    tasks: Vec<Task>,
-    next_id: u32,
+    conn: Connection,
 }
 
 impl TodoApp {
-    fn new() -> Self {
-        Self {
-            tasks: Vec::new(),
-            next_id: 1,
-        }
+    fn new() -> Result<Self> {
+
+        let path = env::current_dir().unwrap().join("db.sqlite3");
+
+        println!("Database: {:?}", path);
+
+        let conn = Connection::open(&path)?;
+
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                description TEXT NOT NULL,
+                completed INTEGER NOT NULL
+
+            )",
+            [],
+        )?;
+        Ok(Self {conn})
+
     }
 
-    fn add_task(&mut self) {
+    fn add_task(&self) -> Result<()> {
         let description: String = get_input("\nEnter the description: ");
-        let task = Task::new(self.next_id, description);
 
-        self.tasks.push(task);
-
+        self.conn.execute(
+            "INSERT INTO tasks (description, completed) VALUES (?1, 0)",
+            params![description],
+        )?;
         println!("\nAdded task");
 
-        self.next_id += 1;
+        Ok(())
     }
 
-    fn view_tasks(&self) {
-        if self.tasks.is_empty() {
-            println!("\nNothing to view");
-        } else {
-            println!("\n-{:<5}-{:<10}-{:<50}", "Id", "Status", "Description");
-            for task in &self.tasks {
-                task.display();
+    fn view_tasks(&self) -> Result<()>  {
+        let mut stmt = self.conn.prepare("SELECT
+        id,
+        description,
+        completed FROM tasks ORDER BY id").unwrap();
+
+        let tasks = stmt.query_map([], |row| {
+            Ok(Task {
+                id: row.get(0)?,
+                description: row.get(1)?,
+                completed: row.get::<_,u32>(2)? == 1,
+            })
+        }).unwrap();
+
+        let mut tasks_found = false;
+
+        for task in tasks {
+            if !tasks_found {
+                println!("\n-{:<5}-{:<10}-{:<50}", "Id", "Status", "Description");
+                tasks_found = true;
             }
+
+            task.unwrap().display();
         }
+
+        if !tasks_found {
+            println!("TASKS NOT FOUND.")
+        }
+
+        Ok(())
     }
 
-    fn update_task(&mut self) {
+    fn update_task(&self) -> Result<()>  {
         let id: u32 = get_input("\nEnter task ID (complete/incomplete): ");
-        if let Some(task) =self.tasks.iter_mut().find(|t| t.id == id) {
-            task.completed = !task.completed;
-            println!("\nTask {} updated", id);
-        } else {
+
+        let rows_affected = self.conn.execute(
+            "UPDATE tasks SET completed = NOT completed WHERE id = ?1",
+            params![id],
+        ).unwrap();
+
+        if rows_affected == 0 {
             println!("\nTask {} not found", id);
+        } else {
+            println!("\nTask {} was updated", id);
         }
+
+        Ok(())
     }
 
-    fn delete_task(&mut self) {
+    fn delete_task(&self) -> Result<()>  {
         let id: u32 = get_input("\nEnter task ID to delete: ");
-        if let Some(pos) = self.tasks.iter().position(|t| t.id == id) {
-            self.tasks.remove(pos);
-            println!("\nTask {} deleted", id);
-        } else {
+
+        let rows_affected = self.conn.execute(
+            "DELETE FROM tasks WHERE id = ?1",
+            params![id],
+        ).unwrap();
+
+        if rows_affected == 0 {
             println!("\nTask {} not found", id);
+        } else {
+            println!("\nTask {} was deleted", id);
         }
+        Ok(())
     }
 }
 
 
 
 
-fn main() {
-    let mut app = TodoApp::new();
+fn main() -> Result<()> {
+
+    let app = TodoApp::new()?;
+
+    clear_screen();
 
     loop {
         println!("\n**************** Todo-App ****************");
@@ -95,10 +142,10 @@ fn main() {
         let choice: u32 = get_input("\nEnter your choice: ");
 
         match choice {
-            1 => app.add_task(),
-            2 => app.view_tasks(),
-            3 => app.update_task(),
-            4 => app.delete_task(),
+            1 => app.add_task()?,
+            2 => app.view_tasks()?,
+            3 => app.update_task()?,
+            4 => app.delete_task()?,
             5 => {
                 println!("\nBye Bye!!!\n");
                 break;
@@ -108,6 +155,8 @@ fn main() {
             }
         }
     }
+
+    Ok(())
 }
 
 fn get_input<T: FromStr>(prompt: &str) -> T {
@@ -123,5 +172,13 @@ fn get_input<T: FromStr>(prompt: &str) -> T {
             Ok(value) => return value,
             Err(_) => println!("Invalid input. Please try again."),
         }
+    }
+}
+
+fn clear_screen() {
+    if cfg!(target_os = "windows") {
+        Command::new("cmd").args(["/C", "cls"]).status().unwrap();
+    } else {
+        Command::new("clear").status().unwrap();
     }
 }
